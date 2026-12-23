@@ -769,7 +769,6 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var n,r,i,a,
 
 <!-- ========== PANEL : DISPATCH ========== -->
 <section class="panel active" id="panel-board">
-  <div class="ticker"><div class="tag">EN DIRECT</div><div class="track" id="ticker">…</div></div>
   <div class="kpis" id="kpis"></div>
   <div class="toolbar">
     <div class="search">
@@ -797,6 +796,7 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var n,r,i,a,
         <button data-p="90">90 jours</button>
         <button data-p="all">Tout</button>
       </div>
+      <select class="filter" id="dashMonth"><option value="">— Par mois —</option></select>
       <select class="filter" id="dashAgence"><option value="">Toutes les agences</option></select>
       <div class="grow"></div>
       <button class="btn sm" id="btnExportDash">⬇ Export consommation (CSV)</button>
@@ -865,7 +865,7 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var n,r,i,a,
   <div class="hist-bar">
     <div class="search" style="max-width:300px">
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
-      <input id="trSearch" type="text" placeholder="N° demande ou n° PO…">
+      <input id="trSearch" type="text" placeholder="N° demande, PO, client…">
     </div>
     <select class="filter" id="trMonth"><option value="">Tous les mois</option></select>
     <select class="filter" id="trTransp"><option value="">Tous les transporteurs</option></select>
@@ -979,7 +979,11 @@ const DEFAULT_CONFIG={
 let state={orders:[],agences:[],operateurs:[],responsables:[],consultants:[],transporteurs:[],typesTransport:[],contactsSuivi:[],societe:{},chargement:{},agenceInfos:{},dimensionsDefaut:'100*120'};
 let ui=loadUI();
 let view='board';
-let dashPeriod=30, dashAgence='';
+let dashPeriod=30, dashAgence='', dashMonth='';
+function monthBounds(key){const p=key.split('-').map(Number);return [new Date(p[0],p[1]-1,1).getTime(), new Date(p[0],p[1],1).getTime()];}
+function inDashPeriod(ts){if(!ts)return false;if(dashMonth){const b=monthBounds(dashMonth);return ts>=b[0]&&ts<b[1];}const cutoff=dashPeriod==='all'?0:Date.now()-dashPeriod*86400000;return ts>=cutoff;}
+function dashPeriodLabel(){return dashMonth?trMonthLabel(dashMonth):(dashPeriod==='all'?'tout':dashPeriod+' jours');}
+function dashMonthsAvailable(){const keys=new Set();state.orders.forEach(o=>{if(o.statut==='expediee'&&o.shippedAt){const d=new Date(o.shippedAt);keys.add(d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0'));}const tk=trMonthKey(o);if((isTransport(o)||o.statut==='expediee')&&tk)keys.add(tk);});return [...keys].filter(Boolean).sort().reverse();}
 const charts={};
 
 function loadUI(){try{const r=localStorage.getItem(UI_KEY);if(r)return JSON.parse(r);}catch(e){}return{role:'chef',currentOp:'',currentResp:'',currentConsultant:''};}
@@ -1192,6 +1196,7 @@ function renderKpis(){
   $('#kpis').innerHTML=data.map(d=>`<div class="kpi ${d.cls}"><span class="n">${d.n}</span><span class="l">${d.l}</span></div>`).join('');
 }
 function renderTicker(){
+  if(!document.getElementById('ticker'))return;
   const evts=[];
   realOrders().slice().sort((a,b)=>b.updatedAt-a.updatedAt).slice(0,10).forEach(o=>{
     const h=(o.history&&o.history[0])||{txt:'—',t:o.updatedAt};
@@ -1504,11 +1509,12 @@ function dashOrders(){
   return realOrders().filter(o=>!dashAgence||o.agence===dashAgence);
 }
 function shippedInPeriod(){
-  const cutoff=dashPeriod==='all'?0:Date.now()-dashPeriod*86400000;
-  return realOrders().filter(o=>o.statut==='expediee'&&o.shippedAt>=cutoff&&(!dashAgence||o.agence===dashAgence));
+  return realOrders().filter(o=>o.statut==='expediee'&&inDashPeriod(o.shippedAt)&&(!dashAgence||o.agence===dashAgence));
 }
 function renderDashboard(){
   if(typeof Chart==='undefined'){$('#dashStats').innerHTML='<div class="empty-big">Les graphiques nécessitent une connexion internet (bibliothèque Chart.js). Vérifiez votre réseau.</div>';return;}
+  const mSel=$('#dashMonth');
+  if(mSel){const ms=dashMonthsAvailable();mSel.innerHTML='<option value="">— Par mois —</option>'+ms.map(k=>`<option value="${k}">${trMonthLabel(k)}</option>`).join('');if(dashMonth&&ms.indexOf(dashMonth)<0)dashMonth='';mSel.value=dashMonth;}
   const shipped=shippedInPeriod();
   const all=dashOrders();
   const totalPal=shipped.reduce((s,o)=>s+(+o.palettes||0),0);
@@ -1529,15 +1535,25 @@ function renderDashboard(){
   const statusCounts=STATUSES.map(s=>all.filter(o=>o.statut===s.key).length);
   drawChart('chStatus','doughnut',{labels:STATUSES.map(s=>s.label),datasets:[{data:statusCounts,backgroundColor:STATUSES.map(s=>s.color),borderWidth:2,borderColor:'#fff'}]},{plugins:{legend:{position:'right',labels:{boxWidth:12,font:{size:12}}}},cutout:'62%'});
 
-  // Chart quotidien
-  const days=dashPeriod==='all'?30:Math.min(dashPeriod,60);
+  // Chart quotidien (jours du mois sélectionné, sinon derniers jours)
   const labels=[],ords=[],pals=[];
-  for(let i=days-1;i>=0;i--){
-    const d=new Date();d.setHours(0,0,0,0);d.setDate(d.getDate()-i);
-    const start=d.getTime(),end=start+86400000;
-    const dayShip=shipped.filter(o=>o.shippedAt>=start&&o.shippedAt<end);
-    labels.push(d.toLocaleDateString('fr-FR',{day:'2-digit',month:'2-digit'}));
-    ords.push(dayShip.length);pals.push(dayShip.reduce((s,o)=>s+(+o.palettes||0),0));
+  if(dashMonth){
+    const yp=dashMonth.split('-').map(Number),dim=new Date(yp[0],yp[1],0).getDate();
+    for(let day=1;day<=dim;day++){
+      const start=new Date(yp[0],yp[1]-1,day).getTime(),end=new Date(yp[0],yp[1]-1,day+1).getTime();
+      const dayShip=shipped.filter(o=>o.shippedAt>=start&&o.shippedAt<end);
+      labels.push(String(day).padStart(2,'0'));
+      ords.push(dayShip.length);pals.push(dayShip.reduce((s,o)=>s+(+o.palettes||0),0));
+    }
+  } else {
+    const days=dashPeriod==='all'?30:Math.min(dashPeriod,60);
+    for(let i=days-1;i>=0;i--){
+      const d=new Date();d.setHours(0,0,0,0);d.setDate(d.getDate()-i);
+      const start=d.getTime(),end=start+86400000;
+      const dayShip=shipped.filter(o=>o.shippedAt>=start&&o.shippedAt<end);
+      labels.push(d.toLocaleDateString('fr-FR',{day:'2-digit',month:'2-digit'}));
+      ords.push(dayShip.length);pals.push(dayShip.reduce((s,o)=>s+(+o.palettes||0),0));
+    }
   }
   drawChart('chDaily','bar',{labels,datasets:[
     {label:'TO expédiés',data:ords,backgroundColor:'#0f2137',borderRadius:4,yAxisID:'y'},
@@ -1564,9 +1580,12 @@ function renderDashboard(){
   renderTransportDash();
 }
 function transportInPeriod(){
-  const cutoff=dashPeriod==='all'?0:Date.now()-dashPeriod*86400000;
   // Transport "acté" : les demandes autonomes, et les commandes seulement une fois EXPÉDIÉES
-  return state.orders.filter(o=>o.transporteur&&!o.trHidden&&(isTransport(o)||o.statut==='expediee')&&transportTs(o)>=cutoff);
+  return state.orders.filter(o=>{
+    if(!(o.transporteur&&!o.trHidden&&(isTransport(o)||o.statut==='expediee')))return false;
+    if(dashMonth)return trMonthKey(o)===dashMonth;   // par mois : date de chargement (comme la liste transport)
+    return inDashPeriod(transportTs(o));
+  });
 }
 function aggByTransp(list){
   const m={};list.forEach(o=>{const k=o.transporteur||'—';const a=m[k]||(m[k]={nom:k,dep:0,nb:0,pal:0,poids:0});a.dep+=(+o.prixTransport||0);a.nb++;a.pal+=(+o.palettes||0);a.poids+=(+o.poids||0);});
@@ -1595,7 +1614,7 @@ function renderTransportDash(){
 }
 function exportTranspDash(){
   const byT=aggByTransp(transportInPeriod());
-  const out=[['Dépenses transport — période : '+(dashPeriod==='all'?'tout':dashPeriod+' jours')],[],['Transporteur','Dépense (€)','Expéditions','Palettes','Poids (kg)']];
+  const out=[['Dépenses transport — période : '+dashPeriodLabel()],[],['Transporteur','Dépense (€)','Expéditions','Palettes','Poids (kg)']];
   byT.forEach(t=>out.push([t.nom,fmtQte(Math.round(t.dep)),t.nb,t.pal,fmtQte(Math.round(t.poids))]));
   downloadCSV('depenses_transport_'+new Date().toISOString().slice(0,10)+'.csv',out);
 }
@@ -1656,7 +1675,7 @@ function exportHist(){
 }
 function exportDash(){
   const shipped=shippedInPeriod();const byAg=aggByAgence(shipped);
-  const out=[['Consommation par agence — période : '+(dashPeriod==='all'?'tout':dashPeriod+' jours')+(dashAgence?(' — '+dashAgence):'')],[],['Agence','TO expédiés','Palettes','Poids (kg)','Lignes préparées']];
+  const out=[['Consommation par agence — période : '+dashPeriodLabel()+(dashAgence?(' — '+dashAgence):'')],[],['Agence','TO expédiés','Palettes','Poids (kg)','Lignes préparées']];
   byAg.forEach(a=>out.push([a.agence,a.to,a.pal,fmtQte(a.poids),a.lines]));
   out.push([]);out.push(['Top articles consommés']);out.push(['Référence','Désignation','Qté cumulée','Unité','Nb TO']);
   aggByItem(shipped).forEach(it=>out.push([it.ref,it.desig,fmtQte(it.qte),it.unit,it.count]));
@@ -1733,6 +1752,10 @@ function transportSection(o){
       <div class="field" style="margin:0"><label>Instructions chargement</label><input id="trInstrC" value="${esc(o.instrChargement||'')}" placeholder="optionnel"></div>
       <div class="field" style="margin:0"><label>Instructions livraison</label><input id="trInstrL" value="${esc(o.instrLivraison||'')}" placeholder="optionnel (la synthèse est ajoutée auto)"></div>
     </div>
+    <div class="row2" style="margin-top:10px">
+      <div class="field" style="margin:0"><label>Nom du client <span style="font-weight:400;text-transform:none;letter-spacing:0;color:var(--muted)">— si départ client</span></label><input id="trClient" value="${esc(o.client||'')}" placeholder="optionnel"></div>
+      <div class="field" style="margin:0"><label>Note / problème transport</label><input id="trNote" value="${esc(o.noteTransport||'')}" placeholder="Remarque, incident, litige…"></div>
+    </div>
     ${hasAdr?`<div class="field" style="margin:10px 0 0"><label>Informations ADR (n° ONU, classe, groupe d'emballage, désignation)</label><textarea id="trAdr" rows="2" placeholder="Obligatoire si ADR">${esc(o.adrInfos||'')}</textarea></div>`:''}
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
       <button class="btn primary sm" onclick="saveTransport('${o.id}')">Enregistrer le transport</button>
@@ -1775,6 +1798,8 @@ function saveTransport(id){
   o.trackDechet=!!(g('#trTrack')&&g('#trTrack').checked);
   if(g('#trInstrC'))o.instrChargement=g('#trInstrC').value.trim();
   if(g('#trInstrL'))o.instrLivraison=g('#trInstrL').value.trim();
+  if(g('#trClient'))o.client=g('#trClient').value.trim();
+  if(g('#trNote'))o.noteTransport=g('#trNote').value.trim();
   if(g('#trAdr'))o.adrInfos=g('#trAdr').value.trim();
   addHistory(o,'Transport enregistré'+(o.transporteur?(' — '+o.transporteur):''));
   Store.saveOrder(o);renderBoard();if(view==='transport')renderTransport();
@@ -1805,12 +1830,12 @@ function renderTransport(){
   const rows=base.filter(o=>{
     if(ft&&o.transporteur!==ft)return false;
     if(fm&&trMonthKey(o)!==fm)return false;
-    if(q&&!((o.num+' '+(o.po||'')+' '+(o.agence||'')).toLowerCase().includes(q)))return false;
+    if(q&&!((o.num+' '+(o.po||'')+' '+(o.agence||'')+' '+(o.client||'')+' '+(o.transporteur||'')+' '+(o.noteTransport||'')).toLowerCase().includes(q)))return false;
     return true;
   }).sort((a,b)=>(b.shippedAt||b.updatedAt||0)-(a.shippedAt||a.updatedAt||0));
   const dc=v=>v?fmtDateFR(v):'<span class="ts none">—</span>';
   const canDel=ui.role==='chef';
-  $('#trTable').innerHTML=`<thead><tr><th>N° TO / demande</th><th>PO</th><th>Destination</th><th>Transporteur</th><th>Pal.</th><th>Poids</th><th>ADR</th><th>Prix</th><th>Chargt</th><th>Livr.</th><th>Statut</th><th></th></tr></thead><tbody>`+
+  $('#trTable').innerHTML=`<thead><tr><th>N° TO / demande</th><th>PO</th><th>Client</th><th>Destination</th><th>Transporteur</th><th>Pal.</th><th>Poids</th><th>ADR</th><th>Prix</th><th>Chargt</th><th>Livr.</th><th>Statut</th><th></th></tr></thead><tbody>`+
     rows.map(o=>{const st=statusByKey(o.statut);const adr=hasADR(o);const demande=isTransport(o);
     const open=demande?`openTransportDemande('${o.id}')`:`openDetail('${o.id}')`;
     const badge=demande?`<span class="stbadge" style="background:#eef2ff;color:#4f46e5">Demande</span>`:`<span class="stbadge" style="background:${st.color}22;color:${st.color}">${st.label}</span>`;
@@ -1819,8 +1844,9 @@ function renderTransport(){
       ?`<button class="btn sm" style="color:var(--urgent)" onclick="event.stopPropagation();delDemande('${o.id}')" title="Supprimer la demande">✕</button>`
       :`<button class="btn sm" style="color:var(--urgent)" onclick="event.stopPropagation();hideFromTransport('${o.id}')" title="Retirer de la liste transport (ne supprime pas la commande)">✕</button>`):'';
     return `<tr onclick="${open}">
-      <td class="to">${esc(o.num)}${demande?' <span style="color:#4f46e5;font-size:9px">●</span>':''}</td>
+      <td class="to">${esc(o.num)}${demande?' <span style="color:#4f46e5;font-size:9px">●</span>':''}${o.noteTransport?` <span title="${esc(o.noteTransport)}" style="cursor:help">📝</span>`:''}</td>
       <td>${o.po?esc(o.po):'<span class="ts none">—</span>'}</td>
+      <td>${o.client?esc(o.client):'<span class="ts none">—</span>'}</td>
       <td class="ag">${esc(o.agence||'—')}</td>
       <td>${o.transporteur?esc(o.transporteur):'<span class="ts none">—</span>'}</td>
       <td class="palcell">${o.palettes||'—'}</td>
@@ -1847,8 +1873,8 @@ function openTransportDemande(id){
     <div class="modal-body">
       <div class="row3">
         <div class="field mono" style="margin:0"><label>N° demande</label><input id="dNum" value="${o?esc(o.num):esc(nextDTNum())}"></div>
-        <div class="field" style="margin:0"><label>Destination (agence ou libre)</label><input id="dAgence" list="agencesList" value="${o?esc(o.agence||''):''}" placeholder="Agence ou texte libre"><datalist id="agencesList"><option>Magasin Central</option>${state.agences.map(a=>`<option>${esc(a)}</option>`).join('')}</datalist></div>
         <div class="field" style="margin:0"><label>N° PO</label><input id="dPo" value="${o?esc(o.po||''):''}" placeholder="optionnel"></div>
+        <div class="field" style="margin:0"><label>Nom du client <span style="font-weight:400;text-transform:none;letter-spacing:0;color:var(--muted)">— si départ client</span></label><input id="dClient" value="${o?esc(o.client||''):''}" placeholder="optionnel"></div>
       </div>
 
       <div class="row2" style="margin-top:10px">
@@ -1856,7 +1882,7 @@ function openTransportDemande(id){
           <select id="dEnlevSel" onchange="toggleEnlevCustom()">
             <option value="" ${!(o&&o.enlevSel)?'selected':''}>Magasin Central (par défaut)</option>
             ${state.agences.map(a=>`<option value="ag:${esc(a)}" ${o&&o.enlevSel==='ag:'+a?'selected':''}>SAFETY KLEEN ${esc(a)}</option>`).join('')}
-            <option value="custom" ${o&&o.enlevSel==='custom'?'selected':''}>Autre adresse…</option>
+            <option value="custom" ${o&&o.enlevSel==='custom'?'selected':''}>Autre adresse (client…)</option>
           </select>
           <div id="dEnlevCustom" style="display:${o&&o.enlevSel==='custom'?'block':'none'};margin-top:6px">
             <input id="dEnlevRue" placeholder="Rue" value="${o&&o.enlevParts?esc(o.enlevParts.rue||''):''}">
@@ -1864,10 +1890,13 @@ function openTransportDemande(id){
             <input id="dEnlevCp" placeholder="Code postal" value="${o&&o.enlevParts?esc(o.enlevParts.cp||''):''}" style="margin-top:5px">
           </div>
         </div>
-        <div class="field" style="margin:0"><label>Adresse de destination <span style="font-weight:400;text-transform:none;letter-spacing:0;color:var(--muted)">— si hors agence</span></label>
-          <input id="dDestRue" placeholder="Rue" value="${o&&o.destParts?esc(o.destParts.rue||''):''}">
-          <input id="dDestVille" placeholder="Ville" value="${o&&o.destParts?esc(o.destParts.ville||''):''}" style="margin-top:5px">
-          <input id="dDestCp" placeholder="Code postal" value="${o&&o.destParts?esc(o.destParts.cp||''):''}" style="margin-top:5px">
+        <div class="field" style="margin:0"><label>Destination (agence ou libre)</label>
+          <input id="dAgence" list="agencesList" value="${o?esc(o.agence||''):''}" placeholder="Agence ou texte libre"><datalist id="agencesList"><option>Magasin Central</option>${state.agences.map(a=>`<option>${esc(a)}</option>`).join('')}</datalist>
+          <div style="margin-top:6px">
+            <input id="dDestRue" placeholder="Rue (si hors agence)" value="${o&&o.destParts?esc(o.destParts.rue||''):''}">
+            <input id="dDestVille" placeholder="Ville" value="${o&&o.destParts?esc(o.destParts.ville||''):''}" style="margin-top:5px">
+            <input id="dDestCp" placeholder="Code postal" value="${o&&o.destParts?esc(o.destParts.cp||''):''}" style="margin-top:5px">
+          </div>
         </div>
       </div>
       <div class="row3" style="margin-top:10px">
@@ -1904,6 +1933,9 @@ function openTransportDemande(id){
       <div class="field" style="margin-top:10px"><label class="checkbox"><input type="checkbox" id="dAdr" ${o&&o.adrFlag?'checked':''} onchange="document.getElementById('dAdrInfosWrap').style.display=this.checked?'block':'none'"> Marchandise ADR</label>
         <div id="dAdrInfosWrap" style="display:${o&&o.adrFlag?'block':'none'};margin-top:6px"><textarea id="dAdrInfos" rows="2" placeholder="Informations ADR (n° ONU, classe, groupe d'emballage, désignation)">${o?esc(o.adrInfos||''):''}</textarea></div>
       </div>
+      <div class="field" style="margin-top:10px"><label>Note / problème transport</label>
+        <textarea id="dNote" rows="2" placeholder="Remarque, incident, contrainte horaire, litige…">${o?esc(o.noteTransport||''):''}</textarea>
+      </div>
     </div>
     <div class="modal-foot">${o?`<button class="btn ghost" style="color:var(--urgent)" onclick="deleteOrder('${o.id}')">Supprimer</button>`:''}<div class="spacer"></div>${o?`<button class="btn" onclick="saveDemande('${o.id}');genTransportPDF('${o.id}')">⬇ PDF</button>`:''}<button class="btn" onclick="closeModal()">Annuler</button><button class="btn primary" onclick="saveDemande(${o?`'${o.id}'`:'null'})">${o?'Enregistrer':'Créer la demande'}</button></div></div>`;
   overlay.classList.add('show');
@@ -1926,6 +1958,7 @@ function saveDemande(id){
   const g=s=>$(s);const num=g('#dNum').value.trim();if(!num){flash('N° de demande requis');return;}
   const data={
     num,agence:g('#dAgence').value.trim(),po:g('#dPo').value.trim(),
+    client:g('#dClient')?g('#dClient').value.trim():'',noteTransport:g('#dNote')?g('#dNote').value.trim():'',
     ...computeEnlev(g),...computeDest(g),
     palettes:+g('#dPal').value||0,poids:+g('#dPoids').value||0,metrage:g('#dMetr').value!==''?(+g('#dMetr').value||0):'',
     transporteur:g('#trSel').value,prixTransport:+g('#trPrix').value||0,modeleOverride:g('#trModele').value,
@@ -1942,9 +1975,9 @@ function saveDemande(id){
 function exportTransport(){
   const q=$('#trSearch').value.trim().toLowerCase(),ft=$('#trTransp').value,fm=$('#trMonth')?$('#trMonth').value:'';
   const inclShip=$('#trShipped')&&$('#trShipped').checked;
-  const rows=state.orders.filter(o=>{if(!((o.kind==='transport'||(inclShip&&o.statut==='expediee'))&&!o.trHidden))return false;if(ft&&o.transporteur!==ft)return false;if(fm&&trMonthKey(o)!==fm)return false;if(q&&!((o.num+' '+(o.po||'')+' '+(o.agence||'')).toLowerCase().includes(q)))return false;return true;}).sort((a,b)=>(b.shippedAt||b.updatedAt||0)-(a.shippedAt||a.updatedAt||0));
-  const out=[['N° TO / demande','PO','Destination','Transporteur','Palettes','Poids (kg)','ADR','Prix (€)','Date chargement','Date livraison']];
-  rows.forEach(o=>{const adr=hasADR(o);out.push([o.num,o.po||'',o.agence,o.transporteur||'',o.palettes||0,fmtQte(o.poids||0),adr?'OUI':'non',o.prixTransport?fmtQte(o.prixTransport):'',fmtDateFR(o.dateChargement),fmtDateFR(o.dateLivraison)]);});
+  const rows=state.orders.filter(o=>{if(!((o.kind==='transport'||(inclShip&&o.statut==='expediee'))&&!o.trHidden))return false;if(ft&&o.transporteur!==ft)return false;if(fm&&trMonthKey(o)!==fm)return false;if(q&&!((o.num+' '+(o.po||'')+' '+(o.agence||'')+' '+(o.client||'')+' '+(o.transporteur||'')+' '+(o.noteTransport||'')).toLowerCase().includes(q)))return false;return true;}).sort((a,b)=>(b.shippedAt||b.updatedAt||0)-(a.shippedAt||a.updatedAt||0));
+  const out=[['N° TO / demande','PO','Client','Destination','Transporteur','Palettes','Poids (kg)','ADR','Prix (€)','Date chargement','Date livraison','Note']];
+  rows.forEach(o=>{const adr=hasADR(o);out.push([o.num,o.po||'',o.client||'',o.agence,o.transporteur||'',o.palettes||0,fmtQte(o.poids||0),adr?'OUI':'non',o.prixTransport?fmtQte(o.prixTransport):'',fmtDateFR(o.dateChargement),fmtDateFR(o.dateLivraison),o.noteTransport||'']);});
   downloadCSV('transport_'+new Date().toISOString().slice(0,10)+'.csv',out);
 }
 function mailTransport(id){
@@ -1981,7 +2014,7 @@ function pdfBar(doc,x,y,w,h,color,text,tc,size){
 function savePdf(doc,prefix,o){const fn=prefix+'_'+((o.num||'TO').replace(/[^A-Za-z0-9_-]/g,''))+'.pdf';doc.save(fn);flash('PDF généré : '+fn);}
 function demandeDate(o){return o.dateDemande?fmtDateFR(o.dateDemande):new Date().toLocaleDateString('fr-FR');}
 function buildAddr(rue,ville,cp){return [rue,ville,cp].map(x=>(x||'').trim()).filter(Boolean).join('\n');}
-function chgText(o){return (o.enlevLieu&&o.enlevLieu.trim())?o.enlevLieu:((state.chargement||{}).lieu||'');}
+function chgText(o){const base=(o.enlevLieu&&o.enlevLieu.trim())?o.enlevLieu:((state.chargement||{}).lieu||'');return (o.client&&o.client.trim())?(o.client+'\n'+base):base;}
 function livText(o){
   if(o.destAdresse&&o.destAdresse.trim())return (o.agence?o.agence+'\n':'')+o.destAdresse;
   if(/magasin central/i.test(o.agence||'')){const CH=state.chargement||{};return CH.lieu||('SAFETY KLEEN '+(o.agence||''));}
@@ -2248,7 +2281,7 @@ function applyRename(oldName,kind){
   flash('Renommé en « '+nn+' »'+(touched?(' · '+touched+' commande'+(touched>1?'s':'')+' mise'+(touched>1?'s':'')+' à jour'):''));
 }
 
-const BUILD='2026-10-27-destination-magasin-central';
+const BUILD='2026-12-23-transport-client-note-mois';
 function openData(){
   const cloud=Store.mode==='cloud';
   overlay.innerHTML=`<div class="modal"><div class="modal-head"><h3>Données &amp; sauvegarde</h3><button class="x" onclick="closeModal()">×</button></div>
@@ -2302,7 +2335,8 @@ $('#btnExportTransp').addEventListener('click',exportTransport);
 $('#btnNewDemande').addEventListener('click',openNewDemande);
 $('#btnExportTranspDash').addEventListener('click',exportTranspDash);
 $('#dashAgence').addEventListener('change',e=>{dashAgence=e.target.value;renderDashboard();});
-$('#periodSeg').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;dashPeriod=b.dataset.p==='all'?'all':+b.dataset.p;[...$('#periodSeg').children].forEach(x=>x.classList.toggle('active',x===b));renderDashboard();});
+$('#periodSeg').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;dashPeriod=b.dataset.p==='all'?'all':+b.dataset.p;dashMonth='';const ms=$('#dashMonth');if(ms)ms.value='';[...$('#periodSeg').children].forEach(x=>x.classList.toggle('active',x===b));renderDashboard();});
+$('#dashMonth').addEventListener('change',e=>{dashMonth=e.target.value;[...$('#periodSeg').children].forEach(x=>x.classList.remove('active'));if(!dashMonth){const b=[...$('#periodSeg').children].find(x=>(''+x.dataset.p)===(''+dashPeriod));if(b)b.classList.add('active');}renderDashboard();});
 $('#btnExportHist').addEventListener('click',exportHist);
 $('#btnExportDash').addEventListener('click',exportDash);
 
